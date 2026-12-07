@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# brain-triggers — check the objective's .agent/triggers.json the way CarapaBrain loads it.
+# Run inside an objective folder (or pass --dir). See `brain-triggers --help` for usage.
+#   brain-triggers check
+set -euo pipefail
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+CLI="$(dirname "$SELF")/../src/triggers-cli.ts"
+[ -f "$CLI" ] || CLI="/app/src/triggers-cli.ts"
+exec bun "$CLI" "$@"

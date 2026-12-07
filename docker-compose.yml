@@ -1,0 +1,38 @@
+# Minimal template for API, queue and dashboard work. It has no harness volume,
+# agent home or IPC mount, so objective runs fail (no run-agent.sh/harness).
+# Supported deployment: the CarapaBox stack, see stack/README.md.
+services:
+  carapa-brain:
+    build: .
+    image: carapa-brain
+    container_name: carapa-brain
+    restart: unless-stopped
+    stop_grace_period: 30s
+    ports:
+      - "${PORT:-3100}:3100"
+    env_file:
+      - .env
+    environment:
+      - PORT=3100
+    volumes:
+      - carapa-group:/workspace/group
+      - ./prompts:/app/prompts:rw
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3100/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    networks:
+      - carapabox
+
+networks:
+  carapabox:
+    external: true
+    name: carapabox
+
+volumes:
+  carapa-group:
+    external: true
+    name: carapa-group
+

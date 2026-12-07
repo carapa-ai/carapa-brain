@@ -1,0 +1,40 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+dist-new/
+dist-old/
+
+# Local data & auth
+store/
+data/
+logs/
+ipc/
+group/
+
+# Secrets
+secrets/
+*.keys.json
+.env
+.env.*
+!.env.example
+
+# OS
+.DS_Store
+
+# IDE
+.idea/
+.vscode/
+
+agents-sdk-docs
+
+transcripts/
+
+.worktrees
+
+# Generated per run by the CarapaBot runtime from .agent/rules
+AGENTS.override.md
+
+# Harness convenience symlinks into .agent/skills (not part of the repository)
+.agents/

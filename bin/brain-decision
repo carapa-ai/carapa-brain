@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# brain-decision — append to / render the objective's decision ledger.
+# Run inside an objective folder (or pass --dir). See `brain-decision` for usage.
+#   brain-decision add D-1 --project p --title T --hypothesis H --metric-name N
+#   brain-decision action add "wait for the user" --waiting-on user --ask "reply with the API key"
+#   brain-decision open --write      # refresh decisions/open.md
+set -euo pipefail
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+CLI="$(dirname "$SELF")/../src/decision-cli.ts"
+[ -f "$CLI" ] || CLI="/app/src/decision-cli.ts"
+exec bun "$CLI" "$@"

@@ -1,0 +1,76 @@
+{
+	"$schema": "https://biomejs.dev/schemas/2.4.8/schema.json",
+	"vcs": {
+		"enabled": true,
+		"clientKind": "git",
+		"useIgnoreFile": true
+	},
+	"files": {
+		"ignoreUnknown": false,
+		// Test files are excluded from the regular lint run (bun run lint).
+		// existsSync is legitimately used in test assertions (expect(existsSync(p)).toBe(true)).
+		//
+		// To verify that the noRestrictedImports rule fires, temporarily remove "!**/*.test.ts"
+		// below and run: ./node_modules/.bin/biome lint src/processor.test.ts
+		// It will error on `import { existsSync } from 'fs'` on line 43.
+		"includes": ["**", "!**/*.test.ts"]
+	},
+	"formatter": {
+		"enabled": true,
+		"indentStyle": "tab"
+	},
+	"linter": {
+		"enabled": true,
+		"rules": {
+			"recommended": false,
+			"style": {
+				// Bans `import { existsSync } from 'fs'` and `import { existsSync } from 'node:fs'`.
+				// Covers the destructured-import pattern (the most common historical violation form).
+				//
+				// Known gap: `fs.existsSync()` via a namespace import (`import * as fs from 'node:fs'`
+				// or `import fs from 'node:fs'`) is NOT caught — biome 2.x lacks noRestrictedSyntax.
+				// If that pattern reappears in production code, add a biome-ignore suppression with
+				// justification, or migrate to async fs.access() as documented in improvement-backlog.md.
+				"noRestrictedImports": {
+					"level": "error",
+					"options": {
+						"paths": {
+							"fs": {
+								"importNames": ["existsSync"],
+								"message": "Use async fs.access() instead of existsSync() — sync I/O blocks the event loop. See improvement-backlog.md Waves 41-66."
+							},
+							"node:fs": {
+								"importNames": ["existsSync"],
+								"message": "Use async fs.access() instead of existsSync() — sync I/O blocks the event loop. See improvement-backlog.md Waves 41-66."
+							}
+						}
+					}
+				},
+				// Secondary guard: catches the bare `existsSync` identifier if it ever reaches
+				// the global scope (e.g. via a side-effectful polyfill or unusual environment).
+				// Does NOT fire when existsSync is a locally-declared import binding.
+				"noRestrictedGlobals": {
+					"level": "error",
+					"options": {
+						"deniedGlobals": {
+							"existsSync": "Use async fs.access() instead of existsSync() — sync I/O blocks the event loop. See improvement-backlog.md Waves 41-66."
+						}
+					}
+				}
+			}
+		}
+	},
+	"javascript": {
+		"formatter": {
+			"quoteStyle": "double"
+		}
+	},
+	"assist": {
+		"enabled": true,
+		"actions": {
+			"source": {
+				"organizeImports": "on"
+			}
+		}
+	}
+}

@@ -1,0 +1,10 @@
+{
+    "$schema": "https://opencode.ai/config.json",
+    "tools": {
+        "*": false,
+        "read": true,
+        "edit": true,
+        "bash": true,
+        "mcp__carapa-board__*": true
+    }
+}

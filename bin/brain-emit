@@ -1,0 +1,221 @@
+#!/usr/bin/env bash
+# brain-emit — send a self-reminder or event to the running CarapaBrain process.
+#
+# Usage:
+#   brain-emit "check if deploy succeeded"              # self_reminder (default)
+#   brain-emit --in 20m "check the deploy again"        # delayed self_reminder
+#   brain-emit --at 2026-01-01T09:00:00Z "weekly look"  # delayed until an absolute time
+#   brain-emit -p 1 "urgent: deploy is broken"          # self_reminder with priority
+#   brain-emit -t task_completed '{"project_id":"p1"}'  # explicit type + JSON payload
+#
+# Options:
+#   -h, --help     Show this help and exit (sends nothing)
+#   -t <type>      Event type (default: self_reminder)
+#   -p <priority>  Queue priority — lower = more urgent (default: 2)
+#   --in <N><m|h|d>  Delay the self_reminder by N minutes/hours/days (N integer >= 1;
+#                    total between 1 minute and 7 days)
+#   --at <ISO-8601>  Run the self_reminder at this time (at most 7 days ahead)
+#                    --in and --at are mutually exclusive and self_reminder only.
+#   --chain <name>   Name a self_reminder chain (self_reminder only; [A-Za-z0-9._-]{1,64}).
+#                    While a reminder of this chain is still queued for the objective, a newer
+#                    one with the same name replaces it instead of adding a second slot.
+#                    Without --chain, reminders never replace each other.
+#
+# Examples:
+#   brain-emit "review PR #42 feedback"
+#   brain-emit --in 20m "check whether the deploy finished"
+#   brain-emit --in 2h -p 3 "re-assess progress"
+#   brain-emit --at 2026-01-01T09:00:00Z "weekly review"
+#   brain-emit --chain drive-continue --in 15m "DRIVE continue 6/8"
+#   brain-emit -p 1 "critical: production is down"
+#   brain-emit -t webhook_received '{"source":"github"}'
+#
+# Self-reminders auto-detect objective_id and project_id from the current
+# working directory (expects .../group/{project}/objectives/{objective}/...).
+#
+# Environment:
+#   BRAIN_URL          Base URL (default: http://localhost:${PORT:-3100})
+#   CARAPA_BRAIN_AUTH_TOKEN   Bearer token (optional: the brain accepts events
+#                             over loopback without one)
+
+set -euo pipefail
+
+usage() {
+  cat <<'USAGE'
+Usage: brain-emit [-p priority] [--in <N><m|h|d> | --at <ISO-8601>] [--chain <name>] "reminder text"
+       brain-emit -t <event-type> [-p priority] '{"key":"val"}'
+
+Options:
+  -h, --help        Show this help and exit
+  -t <type>         Event type (default: self_reminder)
+  -p <priority>     Queue priority, lower = more urgent (default: 2)
+  --in <N><m|h|d>   Delay a self_reminder (N integer >= 1; 1 minute to 7 days)
+  --at <ISO-8601>   Run a self_reminder at this time (at most 7 days ahead)
+  --chain <name>    Name a self_reminder chain ([A-Za-z0-9._-]{1,64}); a newer reminder with the
+                    same name replaces a still-queued one (self_reminder only)
+USAGE
+}
+
+die_usage() {
+  echo "Error: $1" >&2
+  usage >&2
+  exit 2
+}
+
+TYPE="self_reminder"
+TYPE_SET=""
+PRIORITY=""
+DELAY=""
+AT=""
+CHAIN=""
+
+# Parse flags (any order, before the content)
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help) usage; exit 0 ;;
+    -t) [ $# -ge 2 ] || die_usage "missing event type after -t"; TYPE="$2"; TYPE_SET=1; shift 2 ;;
+    -p) [ $# -ge 2 ] || die_usage "missing priority after -p"; PRIORITY="$2"; shift 2 ;;
+    --in) [ $# -ge 2 ] || die_usage "missing value after --in"; DELAY="$2"; shift 2 ;;
+    --at) [ $# -ge 2 ] || die_usage "missing value after --at"; AT="$2"; shift 2 ;;
+    --chain)
+      [ $# -ge 2 ] || die_usage "missing value after --chain"
+      [ -n "$2" ] || die_usage "--chain must not be empty"
+      CHAIN="$2"; shift 2 ;;
+    --) shift; break ;;
+    -*) die_usage "unknown argument: $1" ;;
+    *) break ;;
+  esac
+done
+
+if [ $# -lt 1 ]; then
+  usage >&2
+  exit 1
+fi
+
+if [ -n "$CHAIN" ]; then
+  [ -z "$TYPE_SET" ] || die_usage "--chain cannot be combined with -t (self_reminder only)"
+  [[ "$CHAIN" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || die_usage "--chain must match [A-Za-z0-9._-]{1,64} (got: $CHAIN)"
+fi
+
+# Resolve delayed start (self_reminder only) into an absolute UTC timestamp.
+NOT_BEFORE=""
+if [ -n "$DELAY" ] || [ -n "$AT" ]; then
+  [ "$TYPE" = "self_reminder" ] || die_usage "--in/--at are only valid for self_reminder"
+  [ -z "$DELAY" ] || [ -z "$AT" ] || die_usage "--in and --at are mutually exclusive"
+  NOW_EPOCH=$(date -u +%s)
+  MAX_SECONDS=$((7 * 24 * 3600))
+  if [ -n "$DELAY" ]; then
+    if ! [[ "$DELAY" =~ ^([0-9]+)([mhd])$ ]]; then
+      die_usage "--in expects <N><m|h|d> with integer N >= 1 (got: $DELAY)"
+    fi
+    N=$((10#${BASH_REMATCH[1]}))
+    case "${BASH_REMATCH[2]}" in
+      m) SECONDS_AHEAD=$((N * 60)) ;;
+      h) SECONDS_AHEAD=$((N * 3600)) ;;
+      d) SECONDS_AHEAD=$((N * 86400)) ;;
+    esac
+    if [ "$N" -lt 1 ] || [ "$SECONDS_AHEAD" -lt 60 ] || [ "$SECONDS_AHEAD" -gt "$MAX_SECONDS" ]; then
+      die_usage "--in must be between 1 minute and 7 days (got: $DELAY)"
+    fi
+    TARGET_EPOCH=$((NOW_EPOCH + SECONDS_AHEAD))
+  else
+    TARGET_EPOCH=$(date -u -d "$AT" +%s 2>/dev/null) || die_usage "--at is not a valid ISO-8601 time (got: $AT)"
+    if [ "$TARGET_EPOCH" -le "$NOW_EPOCH" ] || [ $((TARGET_EPOCH - NOW_EPOCH)) -gt "$MAX_SECONDS" ]; then
+      die_usage "--at must be in the future and at most 7 days ahead (got: $AT)"
+    fi
+  fi
+  NOT_BEFORE=$(date -u -d "@$TARGET_EPOCH" +%Y-%m-%dT%H:%M:%SZ)
+fi
+
+BRAIN_URL="${BRAIN_URL:-http://localhost:${PORT:-3100}}"
+
+AUTH_HEADER=()
+if [ -n "${CARAPA_BRAIN_AUTH_TOKEN:-}" ]; then
+  AUTH_HEADER=(-H "Authorization: Bearer ${CARAPA_BRAIN_AUTH_TOKEN}")
+fi
+
+# For self_reminder, treat the argument as plain text content and
+# auto-detect objective_id + project_id from the cwd.
+# Expected path: .../group/{project_id}/objectives/{objective_id}/...
+if [ "$TYPE" = "self_reminder" ]; then
+  CONTENT="$*"
+
+  # Walk up from cwd to find the objectives/{id} segment
+  DIR="$PWD"
+  OBJ_ID=""
+  OBJ_DIR=""
+  while [ "$DIR" != "/" ]; do
+    PARENT=$(dirname "$DIR")
+    PARENT_NAME=$(basename "$PARENT")
+    if [ "$PARENT_NAME" = "objectives" ]; then
+      OBJ_ID=$(basename "$DIR")
+      OBJ_DIR="$DIR"
+      break
+    fi
+    DIR="$PARENT"
+  done
+
+  if [ -z "$OBJ_ID" ] || [ -z "$OBJ_DIR" ]; then
+    echo "Error: could not detect objective_id from cwd ($PWD)" >&2
+    echo "Run brain-emit from inside an objective folder." >&2
+    exit 1
+  fi
+
+  # Read project_id from state.json (authoritative) instead of deriving from path,
+  # because the mount topology may not preserve the project-level directory.
+  PROJ_ID=""
+  STATE_FILE="$OBJ_DIR/state.json"
+  if [ -f "$STATE_FILE" ] && command -v jq >/dev/null 2>&1; then
+    PROJ_ID=$(jq -r '.projectId // empty' "$STATE_FILE" 2>/dev/null || true)
+  fi
+
+  if [ -z "$PROJ_ID" ]; then
+    # Fallback: derive from directory structure (works when mount preserves project dir)
+    DERIVED=$(basename "$(dirname "$(dirname "$OBJ_DIR")")")
+    # "group" is the flat mount point (/workspace/group/), not a real project ID — skip it
+    if [ "$DERIVED" != "group" ] && [ "$DERIVED" != "/" ]; then
+      PROJ_ID="$DERIVED"
+    fi
+  fi
+
+  # Build payload — omit project_id when unavailable so the brain uses /workspace/group/ directly
+  JQ_ARGS=(--arg content "$CONTENT" --arg obj "$OBJ_ID")
+  JQ_EXPR='{content: $content, objective_id: $obj'
+  if [ -n "$PROJ_ID" ]; then
+    JQ_ARGS+=(--arg proj "$PROJ_ID")
+    JQ_EXPR+=', project_id: $proj'
+  fi
+  if [ -n "$PRIORITY" ]; then
+    JQ_ARGS+=(--argjson prio "$PRIORITY")
+    JQ_EXPR+=', priority: $prio'
+  fi
+  if [ -n "$NOT_BEFORE" ]; then
+    JQ_ARGS+=(--arg nb "$NOT_BEFORE")
+    JQ_EXPR+=', not_before: $nb'
+  fi
+  if [ -n "$CHAIN" ]; then
+    JQ_ARGS+=(--arg chain "$CHAIN")
+    JQ_EXPR+=', chain: $chain'
+  fi
+  JQ_EXPR+='}'
+  PAYLOAD=$(jq -n "${JQ_ARGS[@]}" "$JQ_EXPR")
+else
+  # For explicit event types, inject priority into existing JSON payload if provided
+  if [ -n "$PRIORITY" ]; then
+    PAYLOAD=$(printf '%s' "$1" | jq --argjson prio "$PRIORITY" '. + {priority: $prio}')
+  else
+    PAYLOAD="$1"
+  fi
+fi
+
+RESPONSE=$(curl -sS -f -X POST "${BRAIN_URL}/events" \
+  ${AUTH_HEADER[@]+"${AUTH_HEADER[@]}"} \
+  -H "Content-Type: application/json" \
+  -d "{\"type\":\"${TYPE}\",\"payload\":${PAYLOAD}}")
+
+QUEUE_SIZE=$(printf '%s' "$RESPONSE" | jq -r '.queue_size // "?"')
+if [ -n "$NOT_BEFORE" ]; then
+  echo "Queued for ${NOT_BEFORE}. ${QUEUE_SIZE} item(s) in processing queue."
+else
+  echo "Queued. ${QUEUE_SIZE} item(s) in processing queue."
+fi

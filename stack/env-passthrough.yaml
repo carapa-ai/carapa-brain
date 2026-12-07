@@ -1,0 +1,13 @@
+# Environment variables that callers can inject via sandbox_start
+allowed_keys:
+  - PORT
+  - GROUP_DIR
+  - DATA_DIR
+  - LOG_LEVEL
+  - LOCAL_REPO
+  - WORKSPACE_PATH
+  - EXTRA_MOUNT_1
+  - EXTRA_MOUNT_2
+  - EXTRA_MOUNT_1_NAME
+  - EXTRA_MOUNT_2_NAME
+  - PROJECT_MOUNTS
